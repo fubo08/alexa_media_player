@@ -1266,6 +1266,22 @@ class AlexaMediaServices:
                     "Alexa login changed. Check the alarm in Alexa."
                 )
 
+        async def report_login_error():
+            current = get_account_or_none(self.hass, login.email, login.url)
+            if (
+                current is account
+                and current is not None
+                and current.get("login_obj") is login
+            ):
+                if not await login.test_loggedin():
+                    current = get_account_or_none(self.hass, login.email, login.url)
+                    if (
+                        current is account
+                        and current is not None
+                        and current.get("login_obj") is login
+                    ):
+                        report_relogin_required(self.hass, login, login.email)
+
         async def read_alarm():
             check_login()
             rows = await AlexaAPI.get_notifications(login)
@@ -1311,6 +1327,11 @@ class AlexaMediaServices:
                     login, index, when, recurrence, sound
                 ):
                     raise HomeAssistantError("Alexa refused the alarm update")
+        except AlexapyLoginError as err:
+            await report_login_error()
+            raise HomeAssistantError(
+                "Alexa login failed during alarm update. Check Alexa."
+            ) from err
         finally:
             # Even a failed or cancelled write may have activated the alarm.
             task = asyncio.create_task(restore())
@@ -1339,7 +1360,23 @@ class AlexaMediaServices:
                     else set()
                 )
                 actual_days = {day[:2].upper() for day in alarm_days(restored)}
-                if actual_days != expected_days:
+                rule = restored.get("rRuleData")
+                if rule is None:
+                    rule = {}
+                if (
+                    actual_days != expected_days
+                    or not isinstance(rule, dict)
+                    or rule.get("interval") not in (None, 1)
+                    or rule.get("freq") not in (None, "DAILY", "WEEKLY")
+                    or any(
+                        rule.get(k) is not None for k in ("until", "endDate", "count")
+                    )
+                    or (not recurrence and bool(rule))
+                    or (
+                        rule.get("freq") == "DAILY"
+                        and expected_days != {day[:2].upper() for day in ALARM_DAYS}
+                    )
+                ):
                     raise HomeAssistantError("Alexa has not confirmed the recurrence")
                 if (
                     not recurrence
@@ -1351,6 +1388,8 @@ class AlexaMediaServices:
                 if dt_util.now(datetime.UTC) >= deadline:
                     raise HomeAssistantError("The alarm may have rung")
             except Exception as err:
+                if isinstance(err, AlexapyLoginError):
+                    await report_login_error()
                 raise HomeAssistantError(
                     "The alarm may be enabled. Check Alexa immediately."
                 ) from err

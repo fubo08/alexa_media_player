@@ -128,7 +128,8 @@ Individual weekdays and the `today`, `tomorrow`, `weekdays`, `weekends` and
 Amazon turns alarms on when it changes their schedule. Disabled alarms may be edited with more than five minutes of lead time.
 Amazon temporarily enables the alarm. Home Assistant attempts to restore OFF
 and checks the resulting schedule. This is not atomic; if restoration fails,
-check Alexa immediately. It requires the Echo's timezone and a stable alarm ID.
+check Alexa immediately. Avoid editing or enabling the same alarm in the Alexa app
+while Home Assistant is restoring its disabled state. It requires the Echo's timezone and a stable alarm ID.
 Monthly alarms are unsupported. The action checks the alarm with Alexa
 before writing. An overlapping action on the same alarm is rejected while a
 change is in progress. Wait for it to finish before retrying. Alexa can
