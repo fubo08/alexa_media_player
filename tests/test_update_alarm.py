@@ -890,3 +890,81 @@ async def test_enable_guard_during_refresh(timeout):
         if not timeout:
             assert pending.result()
             write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["gap", "midnight", "orphan", "error", "relogin"])
+async def test_enable_refresh_boundaries(case):
+    alarm = {**RECURRING_ALARM, "status": "OFF", "version": "3614"}
+    initial = NOW.replace(tzinfo=datetime.UTC)
+    if case == "gap":
+        initial = datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.UTC)
+        alarm.update(
+            originalDate="2026-03-29",
+            originalTime="01:30:00.000",
+            rRuleData={"byWeekDays": ["SU"]},
+        )
+    if case == "midnight":
+        initial = datetime.datetime(2026, 10, 20, 23, 59, 55, tzinfo=datetime.UTC)
+        alarm.update(
+            originalDate="2026-10-21",
+            originalTime="00:00:05.000",
+            recurringPattern=None,
+        )
+    services, login, refresh = services_with_timezone(alarm)
+    account = get_account(services.hass, login.email)
+    if case == "gap":
+        account["devices"]["media_player"][SERIAL]["timeZoneId"] = "Europe/London"
+
+    async def publish():
+        await asyncio.sleep(0)
+        if case == "error":
+            raise ValueError("invalid notification")
+        if case == "midnight":
+            clock.return_value = initial + datetime.timedelta(seconds=15)
+        account["notifications_pending"].clear()
+
+    def schedule(*args, **kwargs):
+        account["notifications_refresh_task"] = asyncio.create_task(publish())
+
+    async def read(_):
+        if case == "relogin":
+            account["login_obj"] = MagicMock(email=login.email, url=login.url)
+            raise AlexapyLoginError
+        return [alarm.copy()]
+
+    refresh.side_effect = schedule
+    login.test_loggedin = AsyncMock(return_value=False)
+    if case in ("orphan", "error", "midnight"):
+        account["notifications_pending"].add(SERIAL)
+        if case != "orphan":
+            schedule()
+    with (
+        patch(
+            "custom_components.alexa_media.services.dt_util.now", return_value=initial
+        ) as clock,
+        patch.object(AlexaAPI, "get_notifications", side_effect=read),
+        patch.object(
+            AlexaAPI,
+            "_alarm_request",
+            new=AsyncMock(return_value=MagicMock(status=204)),
+        ) as write,
+        patch(
+            "custom_components.alexa_media.services.report_relogin_required"
+        ) as report,
+    ):
+        if case in ("gap", "orphan"):
+            assert await services.enable_alarm(call(alarm_id="idx-1"))
+            write.assert_awaited_once()
+            if case == "gap":
+                assert (
+                    write.await_args.args[3]["trigger"]["scheduledTime"]
+                    == "2026-04-05T01:30:00"
+                )
+            await account["notifications_refresh_task"]
+        else:
+            with pytest.raises(HomeAssistantError):
+                await services.enable_alarm(call(alarm_id="idx-1"))
+            write.assert_not_awaited()
+            report.assert_not_called()
+            login.test_loggedin.assert_not_awaited()

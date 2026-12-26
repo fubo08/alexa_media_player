@@ -357,12 +357,14 @@ def next_alarm_time(
     days: list[str],
     start: datetime.date | None = None,
     time_zone: datetime.tzinfo | None = None,
+    *,
+    reference: datetime.datetime | None = None,
 ) -> str:
     """Return the next ring on one of days (any day if empty), not before start.
 
     Amazon reads the time in the Echo's own time zone, so pass that if known.
     """
-    now = dt_util.now(time_zone).replace(tzinfo=None)
+    now = (reference or dt_util.now(time_zone)).replace(tzinfo=None)
     when = datetime.datetime.combine(max(start or now.date(), now.date()), alarm_time)
     while True:
         if when <= now or (days and ALARM_DAYS[when.weekday()] not in days):
@@ -1486,6 +1488,17 @@ class AlexaMediaServices:
                 account.get("notifications_pending", set())
             ):
                 task = account.get("notifications_refresh_task")
+                if task is None or task.done():
+                    schedule = self._functions.get("schedule_notifications_refresh")
+                    if callable(schedule):
+                        schedule(
+                            self.hass,
+                            login_obj.email,
+                            device_serial=serial,
+                            reason="enable_alarm",
+                            url=login_obj.url,
+                        )
+                    task = account.get("notifications_refresh_task")
                 if task is None:
                     raise HomeAssistantError("Alarm refresh pending. Retry shortly.")
                 try:
@@ -1494,6 +1507,10 @@ class AlexaMediaServices:
                 except TimeoutError as err:
                     raise HomeAssistantError(
                         "Alarm refresh timed out. Retry shortly."
+                    ) from err
+                except Exception as err:
+                    raise HomeAssistantError(
+                        "Alarm refresh failed. Retry shortly."
                     ) from err
                 current, device, refreshed, time_zone = self._resolve_alarm(
                     entity_id, call.data.get(ATTR_ALARM_ID), require_valid_zone=True
@@ -1521,16 +1538,11 @@ class AlexaMediaServices:
                 raise ServiceValidationError(
                     f"Can't tell when alarm {alarm.get('id')} on {entity_id} repeats"
                 )
-            when = next_alarm_time(alarm_time, days, start, time_zone)
+            when = next_alarm_time(
+                alarm_time, days, start, time_zone, reference=requested_at
+            )
             target = datetime.datetime.fromisoformat(when)
-            if (
-                target.date() > requested_at.date()
-                and requested_at.time() < alarm_time
-                and (
-                    start <= requested_at.date()
-                    and (not days or ALARM_DAYS[requested_at.weekday()] in days)
-                )
-            ):
+            if target <= dt_util.now(time_zone).replace(tzinfo=None):
                 raise HomeAssistantError(
                     "The alarm time passed during refresh. Retry shortly."
                 )
