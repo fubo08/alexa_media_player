@@ -1080,7 +1080,7 @@ class AlexaMediaServices:
     ) -> bool:
         """Send an alarm change and refresh the alarm list, or raise if it failed."""
         success = False
-        refresh_on_failure = service == "update_alarm"
+        refresh_on_failure = service in ("update_alarm", SERVICE_DISABLE_ALARM)
         try:
             success = await request
         except AlexapyLoginError as err:
@@ -1099,7 +1099,7 @@ class AlexaMediaServices:
                 f"Couldn't reach Amazon for {service} on {entity_id}"
             ) from err
         finally:
-            # Amazon can apply an edit even when the response is lost.
+            # Amazon can apply an edit or disable even when the response is lost.
             schedule_refresh = self._functions.get("schedule_notifications_refresh")
             if (success or refresh_on_failure) and callable(schedule_refresh):
                 schedule_refresh(

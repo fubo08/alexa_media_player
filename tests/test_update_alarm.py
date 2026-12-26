@@ -808,7 +808,8 @@ async def test_enable_after_sound_edit_does_not_replay_stale_asset():
 
 
 @pytest.mark.asyncio
-async def test_enable_waits_for_disable_refresh():
+@pytest.mark.parametrize("lost", [False, True])
+async def test_enable_waits_for_disable_refresh(lost):
     alarm = {**RECURRING_ALARM, "version": "3613"}
     services, login, refresh = services_with_timezone(alarm)
     account = get_account(services.hass, login.email)
@@ -824,15 +825,26 @@ async def test_enable_waits_for_disable_refresh():
         account["notifications_refresh_task"] = asyncio.create_task(publish())
 
     refresh.side_effect = schedule
+
+    async def send(*args):
+        if args[2].endswith("/cancel") and lost:
+            async with asyncio.timeout(0.01):
+                await asyncio.Event().wait()
+        return MagicMock(status=204)
+
     with (
         patch.object(AlexaAPI, "get_notifications", return_value=[remote]),
         patch.object(
             AlexaAPI,
             "_alarm_request",
-            new=AsyncMock(return_value=MagicMock(status=204)),
+            new=AsyncMock(side_effect=send),
         ) as request,
     ):
-        await services.disable_alarm(call(alarm_id="idx-1"))
+        if lost:
+            with pytest.raises(HomeAssistantError):
+                await services.disable_alarm(call(alarm_id="idx-1"))
+        else:
+            await services.disable_alarm(call(alarm_id="idx-1"))
         await services.enable_alarm(call(alarm_id="idx-1"))
         assert request.await_args.args[2] == "/idx-1/activate"
         assert request.await_args.args[3]["assets"] == [
