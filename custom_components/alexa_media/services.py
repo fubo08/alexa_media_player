@@ -1329,13 +1329,19 @@ class AlexaMediaServices:
             raise ServiceValidationError("Monthly alarms cannot be edited")
 
         with self._alarm_write(serial, index):
+            days = call.data.get(ATTR_DAYS)
+            reference_date = (
+                dt_util.now(zone).date()
+                if days and days[0] in ALARM_DATE_PRESETS
+                else None
+            )
             if selected := call.data.get("sound_id"):
                 sound = await self._selected_alarm_asset(login, serial, selected)
             await self._verify_active_alarm(login, serial, alarm, zone)
             clock = call.data[ATTR_TIME]
-            if call.data.get(ATTR_DAYS) is not None:
+            if days is not None:
                 when, recurrence = resolve_alarm_schedule(
-                    clock, call.data[ATTR_DAYS], zone
+                    clock, days, zone, reference_date=reference_date
                 )
             else:
                 when, recurrence = self._preserve_schedule(alarm, clock, zone)

@@ -998,3 +998,29 @@ async def test_tomorrow_stays_relative_to_request_across_midnight():
             call(time=datetime.time(8, 30), days=["tomorrow"], sound_id="tone-new")
         )
     assert write.await_args.args[3]["trigger"]["scheduledTime"] == "2026-10-21T08:30:00"
+
+
+@pytest.mark.asyncio
+async def test_edit_tomorrow_across_midnight():
+    alarm = {**RECURRING_ALARM, "version": "3613"}
+    services, login, refresh = services_with_timezone(alarm)
+    initial = datetime.datetime(2026, 10, 20, 23, 59, 55, tzinfo=datetime.UTC)
+
+    async def read(*args):
+        clock.return_value = initial + datetime.timedelta(seconds=10)
+        return [{"id": "tone-new"}]
+
+    with (
+        patch(
+            "custom_components.alexa_media.services.dt_util.now", return_value=initial
+        ) as clock,
+        patch.object(AlexaAPI, "get_notification_sounds", side_effect=read),
+        patch.object(AlexaAPI, "get_notifications", return_value=[alarm]),
+        patch.object(
+            AlexaAPI,
+            "_alarm_request",
+            new=AsyncMock(return_value=MagicMock(status=204)),
+        ) as write,
+    ):
+        await services.update_alarm(edit(days=["tomorrow"], sound_id="tone-new"))
+    assert write.await_args.args[3]["trigger"]["scheduledTime"] == "2026-10-21T08:30:00"
