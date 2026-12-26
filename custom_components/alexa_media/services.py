@@ -1479,43 +1479,66 @@ class AlexaMediaServices:
         login_obj, serial, alarm, time_zone = self._resolve_alarm(
             entity_id, call.data.get(ATTR_ALARM_ID), require_valid_zone=True
         )
-        account = get_account_or_none(self.hass, login_obj.email, login_obj.url)
-        if account and {serial, "*"}.intersection(
-            account.get("notifications_pending", set())
-        ):
-            task = account.get("notifications_refresh_task")
-            if task is None:
-                raise HomeAssistantError("Alarm refresh pending. Retry shortly.")
-            async with asyncio.timeout(30):
-                await asyncio.shield(task)
-            current, device, refreshed, time_zone = self._resolve_alarm(
-                entity_id, call.data.get(ATTR_ALARM_ID), require_valid_zone=True
-            )
+        requested_at = dt_util.now(time_zone).replace(tzinfo=None)
+        with self._alarm_write(serial, alarm.get("notificationIndex")):
+            account = get_account_or_none(self.hass, login_obj.email, login_obj.url)
+            if account and {serial, "*"}.intersection(
+                account.get("notifications_pending", set())
+            ):
+                task = account.get("notifications_refresh_task")
+                if task is None:
+                    raise HomeAssistantError("Alarm refresh pending. Retry shortly.")
+                try:
+                    async with asyncio.timeout(30):
+                        await asyncio.shield(task)
+                except TimeoutError as err:
+                    raise HomeAssistantError(
+                        "Alarm refresh timed out. Retry shortly."
+                    ) from err
+                current, device, refreshed, time_zone = self._resolve_alarm(
+                    entity_id, call.data.get(ATTR_ALARM_ID), require_valid_zone=True
+                )
+                if (
+                    current is not login_obj
+                    or device != serial
+                    or refreshed.get("id") != alarm.get("id")
+                    or refreshed.get("notificationIndex")
+                    != alarm.get("notificationIndex")
+                ):
+                    raise HomeAssistantError(
+                        "The alarm or device changed. Refresh the list and retry."
+                    )
+                alarm = refreshed
+            try:
+                alarm_time = datetime.time.fromisoformat(alarm["originalTime"][:8])
+                start = datetime.date.fromisoformat(alarm["originalDate"])
+            except (KeyError, TypeError, ValueError) as err:
+                raise ServiceValidationError(
+                    f"Alarm {alarm.get('id')} on {entity_id} has no time"
+                ) from err
+            days = alarm_days(alarm)
+            if alarm.get("recurringPattern") and not days:
+                raise ServiceValidationError(
+                    f"Can't tell when alarm {alarm.get('id')} on {entity_id} repeats"
+                )
+            when = next_alarm_time(alarm_time, days, start, time_zone)
+            target = datetime.datetime.fromisoformat(when)
             if (
-                current is not login_obj
-                or device != serial
-                or refreshed.get("id") != alarm.get("id")
-                or refreshed.get("notificationIndex") != alarm.get("notificationIndex")
+                target.date() > requested_at.date()
+                and requested_at.time() < alarm_time
+                and (
+                    start <= requested_at.date()
+                    and (not days or ALARM_DAYS[requested_at.weekday()] in days)
+                )
             ):
                 raise HomeAssistantError(
-                    "The alarm or device changed. Refresh the list and retry."
+                    "The alarm time passed during refresh. Retry shortly."
                 )
-            alarm = refreshed
-        try:
-            alarm_time = datetime.time.fromisoformat(alarm["originalTime"][:8])
-            start = datetime.date.fromisoformat(alarm["originalDate"])
-        except (KeyError, TypeError, ValueError) as err:
-            raise ServiceValidationError(
-                f"Alarm {alarm.get('id')} on {entity_id} has no time"
-            ) from err
-        days = alarm_days(alarm)
-        if alarm.get("recurringPattern") and not days:
-            raise ServiceValidationError(
-                f"Can't tell when alarm {alarm.get('id')} on {entity_id} repeats"
-            )
-        with self._alarm_write(serial, alarm.get("notificationIndex")):
             await self._verify_active_alarm(login_obj, serial, alarm, time_zone)
-            when = next_alarm_time(alarm_time, days, start, time_zone)
+            if target <= dt_util.now(time_zone).replace(tzinfo=None):
+                raise HomeAssistantError(
+                    "The alarm time passed during verification. Retry shortly."
+                )
             return await self._change_alarm(
                 AlexaAPI.enable_alarm(
                     login_obj, alarm["notificationIndex"], when, alarm_sound(alarm)

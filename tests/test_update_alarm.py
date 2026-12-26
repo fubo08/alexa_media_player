@@ -839,3 +839,54 @@ async def test_enable_waits_for_disable_refresh():
             {"type": "TONE", "assetId": alarm["sound"]["id"]}
         ]
         await account["notifications_refresh_task"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_enable_guard_during_refresh(timeout):
+    services, login, refresh = services_with_timezone(RECURRING_ALARM)
+    account = get_account(services.hass, login.email)
+    account["notifications_pending"].add(SERIAL)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def publish():
+        started.set()
+        await release.wait()
+        account["notifications_pending"].clear()
+
+    task = asyncio.create_task(publish())
+    account["notifications_refresh_task"] = task
+    limit = asyncio.timeout
+    with (
+        patch(
+            "custom_components.alexa_media.services.asyncio.timeout",
+            side_effect=lambda n: limit(0.01 if timeout and n == 30 else n),
+        ),
+        patch.object(AlexaAPI, "get_notifications", return_value=[RECURRING_ALARM]),
+        patch.object(
+            AlexaAPI,
+            "_alarm_request",
+            new=AsyncMock(return_value=MagicMock(status=204)),
+        ) as write,
+    ):
+        pending = asyncio.create_task(services.enable_alarm(call(alarm_id="idx-1")))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.sleep(0)
+            if timeout:
+                with pytest.raises(HomeAssistantError, match="refresh"):
+                    await asyncio.wait_for(pending, 1)
+                assert not task.done()
+                write.assert_not_awaited()
+            else:
+                with pytest.raises(HomeAssistantError, match="progress"):
+                    await services.disable_alarm(call(alarm_id="idx-1"))
+                write.assert_not_awaited()
+        finally:
+            release.set()
+            await task
+            await asyncio.gather(pending, return_exceptions=True)
+        if not timeout:
+            assert pending.result()
+            write.assert_awaited_once()
