@@ -1289,9 +1289,12 @@ class AlexaMediaServices:
             try:
                 async with asyncio.timeout(5):
                     await self._report_alarm_login_error(login)
-            except (TimeoutError, AlexapyError, ClientError):
+            except (TimeoutError, AlexapyError, ClientError) as err:
                 _LOGGER.warning(
-                    "Could not verify the Alexa login during alarm restoration"
+                    "%s (%s): Could not verify the Alexa login during alarm restoration: %s",
+                    hide_email(login.email),
+                    login.url,
+                    type(err).__name__,
                 )
 
         async def read_alarm():

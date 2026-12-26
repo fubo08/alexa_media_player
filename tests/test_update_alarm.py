@@ -773,3 +773,38 @@ async def test_invalid_timezone_refuses_scheduling(operation, zone):
         await getattr(services, operation)(data)
     write.assert_not_awaited()
     refresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disabled_restore_login_probe_timeout(caplog):
+    alarm = {**RECURRING_ALARM, "status": "OFF", "version": "3613"}
+    services, login, refresh = services_with_timezone(alarm)
+    account = get_account(services.hass, login.email)
+    account["login_obj"] = login
+    enabled = {
+        **alarm,
+        "status": "ON",
+        "version": "3615",
+        "originalTime": "08:30:00.000",
+    }
+    disabled = {**enabled, "status": "OFF", "version": "3616"}
+    timeout = asyncio.timeout
+    login.test_loggedin = AsyncMock(side_effect=asyncio.Event().wait)
+    with (
+        patch(
+            "custom_components.alexa_media.services.asyncio.timeout",
+            side_effect=lambda n: timeout(0.01 if n == 5 else n),
+        ),
+        patch.object(
+            AlexaAPI, "get_notifications", side_effect=[[alarm], [enabled], [disabled]]
+        ),
+        patch.object(AlexaAPI, "update_alarm", side_effect=AlexapyLoginError),
+        patch.object(AlexaAPI, "disable_alarm", return_value=True) as disable,
+        pytest.raises(HomeAssistantError, match="login failed"),
+    ):
+        await asyncio.wait_for(services.update_alarm(edit()), 1)
+    disable.assert_awaited_once_with(login, "idx-1")
+    refresh.assert_called_once()
+    assert "TimeoutError" in caplog.text
+    assert login.url in caplog.text
+    assert login.email not in caplog.text
