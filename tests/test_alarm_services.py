@@ -87,9 +87,7 @@ async def test_skip_next_alarm_registered(alarm_id):
     """Verify both alarm ID formats through the registered service."""
     services, login, schedule = make_services(RECURRING_ALARM.copy())
     del services._resolve_device
-    login.url = "amazon.com"
     account = get_account(services.hass, EMAIL)
-    account["login_obj"] = login
     account["config_entry"] = MagicMock(state=ConfigEntryState.LOADED)
     account["entities"]["media_player"][SERIAL] = MagicMock(unique_id=SERIAL)
     account["devices"]["media_player"][SERIAL] = {"deviceType": DEVICE_TYPE}
