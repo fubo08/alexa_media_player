@@ -893,7 +893,9 @@ async def test_enable_guard_during_refresh(timeout):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["gap", "midnight", "orphan", "error", "relogin"])
+@pytest.mark.parametrize(
+    "case", ["gap", "midnight", "orphan", "error", "relogin", "zone"]
+)
 async def test_enable_refresh_boundaries(case):
     alarm = {**RECURRING_ALARM, "status": "OFF", "version": "3614"}
     initial = NOW.replace(tzinfo=datetime.UTC)
@@ -922,6 +924,8 @@ async def test_enable_refresh_boundaries(case):
             raise ValueError("invalid notification")
         if case == "midnight":
             clock.return_value = initial + datetime.timedelta(seconds=15)
+        if case == "zone":
+            account["devices"]["media_player"][SERIAL]["timeZoneId"] = "Europe/Berlin"
         account["notifications_pending"].clear()
 
     def schedule(*args, **kwargs):
@@ -935,7 +939,7 @@ async def test_enable_refresh_boundaries(case):
 
     refresh.side_effect = schedule
     login.test_loggedin = AsyncMock(return_value=False)
-    if case in ("orphan", "error", "midnight"):
+    if case in ("orphan", "error", "midnight", "zone"):
         account["notifications_pending"].add(SERIAL)
         if case != "orphan":
             schedule()
@@ -968,3 +972,29 @@ async def test_enable_refresh_boundaries(case):
             write.assert_not_awaited()
             report.assert_not_called()
             login.test_loggedin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tomorrow_stays_relative_to_request_across_midnight():
+    services, login, refresh = services_with_timezone(RECURRING_ALARM)
+    initial = datetime.datetime(2026, 10, 20, 23, 59, 55, tzinfo=datetime.UTC)
+
+    async def read(*args):
+        clock.return_value = initial + datetime.timedelta(seconds=10)
+        return [{"id": "tone-new"}]
+
+    with (
+        patch(
+            "custom_components.alexa_media.services.dt_util.now", return_value=initial
+        ) as clock,
+        patch.object(AlexaAPI, "get_notification_sounds", side_effect=read),
+        patch.object(
+            AlexaAPI,
+            "_alarm_request",
+            new=AsyncMock(return_value=MagicMock(status=204)),
+        ) as write,
+    ):
+        await services.create_alarm(
+            call(time=datetime.time(8, 30), days=["tomorrow"], sound_id="tone-new")
+        )
+    assert write.await_args.args[3]["trigger"]["scheduledTime"] == "2026-10-21T08:30:00"

@@ -295,6 +295,8 @@ def resolve_alarm_schedule(
     alarm_time: datetime.time,
     requested_days: list[str],
     time_zone: datetime.tzinfo | None,
+    *,
+    reference_date: datetime.date | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Resolve days/presets to an Alexa-local alarm time and repeat rule."""
     presets = set(ALARM_DAY_PRESETS) | set(ALARM_DATE_PRESETS)
@@ -319,7 +321,9 @@ def resolve_alarm_schedule(
                 "Check the Echo's timezone settings or use a recurring schedule."
             )
         now = dt_util.now(time_zone).replace(tzinfo=None)
-        date = now.date() + datetime.timedelta(days=1 if preset == "tomorrow" else 0)
+        date = (reference_date or now.date()) + datetime.timedelta(
+            days=1 if preset == "tomorrow" else 0
+        )
         when = datetime.datetime.combine(date, alarm_time)
         _validate_local_alarm_time(when, time_zone)
         if when <= now:
@@ -1254,21 +1258,25 @@ class AlexaMediaServices:
                 raise ServiceValidationError(
                     "Cached music alarm ID is invalid"
                 ) from err
+        reference_date = None
         if selected:
+            if time_zone is not None and days and days[0] in ALARM_DATE_PRESETS:
+                reference_date = dt_util.now(time_zone).date()
             selected = await self._selected_alarm_asset(login_obj, serial, selected)
-            current_login, current_serial, current_type, time_zone = (
+            current_login, current_serial, current_type, current_zone = (
                 self._resolve_alarm_device(entity_id, require_valid_zone=True)
             )
             if (
                 current_login is not login_obj
                 or current_serial != serial
                 or current_type != device_type
+                or current_zone != time_zone
             ):
                 raise HomeAssistantError(
                     "The alarm device changed. Retry the alarm action."
                 )
         alarm_when, alarm_repeat = resolve_alarm_schedule(
-            call.data.get(ATTR_TIME), days, time_zone
+            call.data.get(ATTR_TIME), days, time_zone, reference_date=reference_date
         )
         return await self._change_alarm(
             AlexaAPI.create_alarm(
@@ -1512,12 +1520,13 @@ class AlexaMediaServices:
                     raise HomeAssistantError(
                         "Alarm refresh failed. Retry shortly."
                     ) from err
-                current, device, refreshed, time_zone = self._resolve_alarm(
+                current, device, refreshed, current_zone = self._resolve_alarm(
                     entity_id, call.data.get(ATTR_ALARM_ID), require_valid_zone=True
                 )
                 if (
                     current is not login_obj
                     or device != serial
+                    or current_zone != time_zone
                     or refreshed.get("id") != alarm.get("id")
                     or refreshed.get("notificationIndex")
                     != alarm.get("notificationIndex")
