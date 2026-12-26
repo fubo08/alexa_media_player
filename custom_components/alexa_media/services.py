@@ -1285,6 +1285,15 @@ class AlexaMediaServices:
                     "Alexa login changed. Check the alarm in Alexa."
                 )
 
+        async def report_login_error():
+            try:
+                async with asyncio.timeout(5):
+                    await self._report_alarm_login_error(login)
+            except (TimeoutError, AlexapyError, ClientError):
+                _LOGGER.warning(
+                    "Could not verify the Alexa login during alarm restoration"
+                )
+
         async def read_alarm():
             check_login()
             rows = await AlexaAPI.get_notifications(login)
@@ -1331,7 +1340,7 @@ class AlexaMediaServices:
                 ):
                     raise HomeAssistantError("Alexa refused the alarm update")
         except AlexapyLoginError as err:
-            await self._report_alarm_login_error(login)
+            await report_login_error()
             raise HomeAssistantError(
                 "Alexa login failed during alarm update. Check Alexa."
             ) from err
@@ -1392,7 +1401,7 @@ class AlexaMediaServices:
                     raise HomeAssistantError("The alarm may have rung")
             except Exception as err:
                 if isinstance(err, AlexapyLoginError):
-                    await self._report_alarm_login_error(login)
+                    await report_login_error()
                 raise HomeAssistantError(
                     "The alarm may be enabled. Check Alexa immediately."
                 ) from err

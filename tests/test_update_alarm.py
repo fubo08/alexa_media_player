@@ -647,13 +647,12 @@ async def test_disabled_alarm_uncertain_write(failure):
         patch.object(AlexaAPI, "update_alarm", side_effect=write),
         patch.object(AlexaAPI, "disable_alarm", return_value=True) as disable,
         pytest.raises(
-            (
-                HomeAssistantError,
-                TimeoutError,
-                asyncio.CancelledError,
-                AlexapyLoginError,
-                AlexapyTooManyRequestsError,
-            )
+            {
+                "timeout": TimeoutError,
+                "cancel": asyncio.CancelledError,
+                "reauth": HomeAssistantError,
+                "rate_limit": AlexapyTooManyRequestsError,
+            }[failure]
         ),
     ):
         await services.update_alarm(edit())
