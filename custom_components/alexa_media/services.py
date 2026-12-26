@@ -1037,9 +1037,15 @@ class AlexaMediaServices:
             self.hass, login_obj.email, getattr(login_obj, "url", None)
         )
         alarms = safe_get(account, ["notifications", serial, "Alarm"], {})
-        for index, alarm in alarms.items():
-            if alarm_id in (index, alarm.get("id")):
-                return login_obj, serial, alarm, time_zone
+        matches = [
+            alarm
+            for index, alarm in alarms.items()
+            if alarm_id in (index, alarm.get("id"))
+        ]
+        if len(matches) > 1:
+            raise ServiceValidationError("Alarm ID is ambiguous. Refresh the list.")
+        if matches:
+            return login_obj, serial, matches[0], time_zone
         raise ServiceValidationError(f"Alarm {alarm_id} not found on {entity_id}")
 
     @contextmanager
